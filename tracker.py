@@ -1,4 +1,4 @@
-"""Reads and edits the Excel workbook. Knows nothing about Claude or Google."""
+"""Reads and edits the Excel workbook. Knows nothing about Gemini or Google."""
 
 import hashlib
 import io
@@ -29,7 +29,7 @@ COLUMNS = {
 
 
 class TrackerError(Exception):
-    """A problem the user (or Claude) can act on."""
+    """A problem the user (or Gemini) can act on."""
 
 
 class ConflictError(TrackerError):

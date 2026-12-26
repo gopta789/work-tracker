@@ -1,4 +1,4 @@
-"""Checks the Claude and Google settings with real requests. Run: python check_setup.py
+"""Checks the Gemini and Google settings with real requests. Run: python check_setup.py
 
 Uses environment variables when they are set and asks for the rest. Nothing you enter is saved.
 """
@@ -12,10 +12,9 @@ from getpass import getpass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-import anthropic
 from googleapiclient.discovery import build
 
-from assistant import MODEL
+from assistant import MODEL, AssistantError, ask_gemini, make_client
 from auth import GoogleAuth, LoginError, Sealer
 from storage import DriveStorage, SignInError, _media
 from tracker import TrackerError, new_workbook
@@ -39,24 +38,12 @@ def ask(name: str, hidden: bool = True) -> str:
     return value.strip()
 
 
-def check_claude():
-    client = anthropic.Anthropic(api_key=ask("ANTHROPIC_API_KEY"))
+def check_gemini():
     try:
-        # A real message, because listing models works even when the account has no credit.
-        response = client.beta.messages.create(
-            model=MODEL, max_tokens=2000, output_config={"effort": "low"},
-            messages=[{"role": "user", "content": "Reply with the word OK."}],
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-        )
-    except anthropic.AuthenticationError:
-        raise CheckFailed("The key is not valid. Copy it again from platform.claude.com.") from None
-    except anthropic.APIStatusError as e:
-        raise CheckFailed(f"Claude answered with error {e.status_code}: {e.message}") from None
-    except anthropic.APIConnectionError:
-        raise CheckFailed("Could not reach Claude. Check your internet connection.") from None
-    if response.stop_reason != "end_turn":
-        raise CheckFailed(f"Claude stopped unexpectedly: {response.stop_reason}")
-    print(f"  Claude answered, using {response.model}.")
+        ask_gemini(make_client(ask("GEMINI_API_KEY")), "Reply with the word OK.")
+    except AssistantError as e:
+        raise CheckFailed(str(e)) from None
+    print(f"  Gemini answered, using {MODEL}.")
 
 
 def wait_for_google(url: str) -> dict:
@@ -132,7 +119,7 @@ def check_google():
 
 def main() -> int:
     results = {}
-    for name, check in (("Claude API", check_claude), ("Google sign-in and Drive", check_google)):
+    for name, check in (("Gemini API", check_gemini), ("Google sign-in and Drive", check_google)):
         print(f"\n{name}")
         try:
             check()

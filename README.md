@@ -1,6 +1,6 @@
 # Daily Work Tracker
 
-A chat web app. You type what you worked on, Claude understands it, and the app updates
+A chat web app. You type what you worked on, Gemini understands it, and the app updates
 `Daily Work Tracker.xlsx` in your Google Drive. It works in any browser, including on a phone.
 
 Columns: Date, Work Allotted, Work Done, Blockers, Priority of Work, Notes, Description,
@@ -8,11 +8,12 @@ Personal Development. Each piece of work gets its own row, so one day can have s
 
 ## Put it online with GitHub and Vercel
 
-You need free GitHub, Vercel and Google Cloud accounts, and a Claude Console account with credit.
+You need free GitHub, Vercel and Google accounts.
 
 ### 1. Get the keys
 
-**Claude:** create an API key at https://platform.claude.com. Messages are billed to that account.
+**Gemini:** create an API key at https://aistudio.google.com/apikey. There is a free tier; see Privacy
+below for what Google may do with free-tier messages.
 
 **Google:**
 
@@ -34,7 +35,7 @@ In PowerShell, in this folder:
     & "$env:LOCALAPPDATA\tracker-venv\Scripts\python.exe" -m pip install -r requirements.txt
     & "$env:LOCALAPPDATA\tracker-venv\Scripts\python.exe" check_setup.py
 
-It asks for the keys without saving them, sends Claude one tiny message (well under one cent), opens
+It asks for the keys without saving them, sends Gemini one tiny message, opens
 Google sign-in, and creates and deletes a test file on your Drive. Both results should say OK.
 
 ### 3. Upload to GitHub
@@ -53,7 +54,7 @@ put keys in a file here.
 
 | Name | Value |
 |---|---|
-| `ANTHROPIC_API_KEY` | From step 1 |
+| `GEMINI_API_KEY` | From step 1 |
 | `GOOGLE_CLIENT_ID` | From step 1 |
 | `GOOGLE_CLIENT_SECRET` | From step 1 |
 | `ALLOWED_EMAILS` | Your Google email. Separate several with commas; each person gets their own file. |
@@ -82,8 +83,9 @@ file: right-click it and choose **File information > Manage versions**.
 - The app can open only the files it created in your Drive.
 - The server stores nothing. Your Google sign-in (30 days) and the current chat are encrypted and
   kept in your browser. Changing `SESSION_SECRET` signs everyone out.
-- Chat messages and the rows Claude reads go to the Claude API. The model in `assistant.py`, Claude
-  Opus 5.6, requires Anthropic's 30-day data retention.
+- Chat messages and the rows Gemini reads go to Google's Gemini API. On the free tier, Google may use
+  them to improve its products; on the paid tier it does not. For confidential work, turn on billing
+  for the key's project. The model is set in `assistant.py`.
 
 ## Run it on your own PC
 
@@ -92,11 +94,11 @@ file: right-click it and choose **File information > Manage versions**.
 Then open http://localhost:8321. (Step 2 above creates `tracker-venv`.) It starts without any keys:
 
 - Until Google is set up, entries go to `Daily Work Tracker.xlsx` in this folder, with no sign-in.
-- Until Claude is set up, the page works but the chat can't answer.
+- Until Gemini is set up, the page works but the chat can't answer.
 
 To connect them, set the values in the same window and start the app again:
 
-    $env:ANTHROPIC_API_KEY = "your-key"
+    $env:GEMINI_API_KEY = "your-key"
     $env:GOOGLE_CLIENT_ID = "..."
     $env:GOOGLE_CLIENT_SECRET = "..."
     $env:ALLOWED_EMAILS = "you@gmail.com"
@@ -109,9 +111,9 @@ Entries in the local file are not copied to Drive. To run the tests, install `py
 | `app.py` | Entry point and settings |
 | `web.py` | Pages and API |
 | `auth.py` | Google sign-in, encryption |
-| `assistant.py` | Claude: instructions, tools, model |
+| `assistant.py` | Gemini: instructions, tools, model |
 | `tracker.py` | Excel: columns, add, update, delete |
 | `storage.py` | Google Drive or local file |
 | `static/index.html` | The page |
-| `check_setup.py` | Checks the Claude and Google keys |
+| `check_setup.py` | Checks the Gemini and Google keys |
 | `test_tracker.py` | Automated tests, no keys needed |

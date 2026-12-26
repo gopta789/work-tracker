@@ -4,10 +4,10 @@ import os
 import secrets
 from pathlib import Path
 
-import anthropic
 from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 
+from assistant import make_client
 from auth import GoogleAuth, Sealer
 from storage import FILE_NAME, DriveStorage, LocalStorage
 from web import create_app
@@ -41,7 +41,7 @@ def from_environment() -> FastAPI:
         return problem("Set PUBLIC_URL to this site's address, such as https://my-tracker.vercel.app")
 
     google = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ALLOWED_EMAILS")
-    needed = ["ANTHROPIC_API_KEY", "SESSION_SECRET", *google]
+    needed = ["GEMINI_API_KEY", "SESSION_SECRET", *google]
     if url == LOCAL_URL:
         # On your own PC the app runs without keys: each service starts working once it is set up.
         needed = google if any(map(setting, google)) else ()
@@ -52,8 +52,8 @@ def from_environment() -> FastAPI:
     if len(secret) < 32:
         return problem("SESSION_SECRET must be at least 32 random characters.")
 
-    key = setting("ANTHROPIC_API_KEY")
-    client = anthropic.Anthropic(api_key=key) if key else None
+    key = setting("GEMINI_API_KEY")
+    client = make_client(key) if key else None
     sealer = Sealer(secret)
     if not setting("GOOGLE_CLIENT_ID"):
         return create_app(client, url, sealer, None, lambda _: LocalStorage(LOCAL_FILE))

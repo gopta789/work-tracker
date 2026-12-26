@@ -92,7 +92,7 @@ def create_app(client, public_url: str, sealer: Sealer, auth: GoogleAuth | None,
             result["reply"] = conversation.send(body.message, body.today)
         except Exception as e:
             status, result["detail"] = explain(e)
-        # Sent after a failure too: Claude may already have saved something before it.
+        # Sent after a failure too: Gemini may already have saved something before it.
         history = body.history
         if conversation and conversation.messages:
             history = sealer.seal(

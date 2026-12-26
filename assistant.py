@@ -1,20 +1,20 @@
-"""The Claude side: turns chat messages into edits of the tracker."""
+"""The Gemini side: turns chat messages into edits of the tracker."""
 
 import json
 import logging
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-import anthropic
-from anthropic import beta_tool
-from pydantic import BaseModel, Field
+from google import genai
+from google.genai import errors, types
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from storage import SignInError
 from tracker import Tracker, TrackerError
 
-MODEL = "claude-opus-5-6"
+MODEL = "gemini-3.8-flash"
 log = logging.getLogger("uvicorn.error")
-MAX_STEPS = 12  # Claude calls allowed for one chat message
+MAX_STEPS = 12  # Gemini calls allowed for one chat message
 
 SYSTEM = """You keep the user's daily work tracker, an Excel file. The user tells you about their \
 day in casual language, sometimes in Hindi or Hinglish. Record it with your tools.
@@ -41,170 +41,195 @@ priorities. Don't ask about empty fields unless the message is too unclear to re
 After a change, say in one or two plain sentences what you saved. Say something was saved only if \
 the tool succeeded. For summaries, use short plain-text lines: the chat does not render Markdown."""
 
-Priority = Literal["High", "Medium", "Low", ""]
+# Gemini doesn't accept an empty string as a choice, so "None" stands for an empty cell.
+Priority = Annotated[
+    Literal["High", "Medium", "Low", "None"], AfterValidator(lambda v: "" if v == "None" else v)
+]
 
 
-class Entry(BaseModel):
+class Args(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ListEntries(Args):
+    """Read rows from the tracker. Each has a row number and a key, needed to change it."""
+
+    start_date: str = Field("", description="First date, YYYY-MM-DD. Empty for no limit.")
+    end_date: str = Field("", description="Last date, YYYY-MM-DD. Empty for no limit.")
+    search: str = Field("", description="Only rows containing this text. Empty for all rows.")
+
+
+class Entry(Args):
     date: str = Field(description="YYYY-MM-DD")
     work_allotted: str = ""
     work_done: str = ""
     blockers: str = ""
-    priority: Priority = ""
+    priority: Priority = Field("None", validate_default=True)
     notes: str = ""
     description: str = ""
     personal_development: str = ""
+
+
+class AddEntries(Args):
+    """Add one or more new rows. Put all new rows for a message in a single call."""
+
+    entries: list[Entry]
+
+
+class RowArgs(Args):
+    row: int = Field(description="Row number from the latest tool result.")
+    key: str = Field(description="Key of that row from the latest tool result.")
+
+
+class UpdateEntry(RowArgs):
+    """Change fields of an existing row. Leave out the fields that stay as they are. \
+An empty string clears a field."""
+
+    date: str | None = Field(None, description="YYYY-MM-DD")
+    work_allotted: str | None = None
+    work_done: str | None = None
+    blockers: str | None = None
+    priority: Priority | None = None
+    notes: str | None = None
+    description: str | None = None
+    personal_development: str | None = None
+
+
+class DeleteEntry(RowArgs):
+    """Delete a row. Rows below it move up, so list entries again before another change."""
+
+
+TOOLS = {
+    "list_entries": ListEntries,
+    "add_entries": AddEntries,
+    "update_entry": UpdateEntry,
+    "delete_entry": DeleteEntry,
+}
+
+
+def declaration(name: str, model: type[Args]) -> types.FunctionDeclaration:
+    schema = model.model_json_schema()
+    if schema.pop("$defs", None):  # write the row schema in place instead of as a reference
+        schema["properties"]["entries"]["items"] = Entry.model_json_schema()
+    return types.FunctionDeclaration(
+        name=name, description=schema.pop("description"), parameters_json_schema=schema
+    )
+
+
+CONFIG = types.GenerateContentConfig(
+    system_instruction=SYSTEM,
+    tools=[types.Tool(function_declarations=[declaration(n, m) for n, m in TOOLS.items()])],
+)
 
 
 class AssistantError(Exception):
     """A message to show in the chat."""
 
 
-def make_tools(tracker: Tracker):
-    @beta_tool
-    def list_entries(start_date: str = "", end_date: str = "", search: str = "") -> str:
-        """Read rows from the tracker. Each has a row number and a key, needed to change it.
+def make_client(key: str) -> genai.Client:
+    options = types.HttpOptions(
+        timeout=120_000, retry_options=types.HttpRetryOptions(attempts=3)  # milliseconds
+    )
+    return genai.Client(api_key=key, http_options=options)
 
-        Args:
-            start_date: First date to include, YYYY-MM-DD. Empty for no limit.
-            end_date: Last date to include, YYYY-MM-DD. Empty for no limit.
-            search: Only rows containing this text. Empty for all rows.
-        """
-        return json.dumps(tracker.list_entries(start_date, end_date, search), ensure_ascii=False)
 
-    @beta_tool
-    def add_entries(entries: list[Entry]) -> str:
-        """Add one or more new rows. Put all new rows for a message in a single call.
-
-        Args:
-            entries: The rows to add.
-        """
-        added = tracker.add_entries([e.model_dump() for e in entries])
-        return json.dumps(added, ensure_ascii=False)
-
-    @beta_tool
-    def update_entry(
-        row: int,
-        key: str,
-        date: str | None = None,
-        work_allotted: str | None = None,
-        work_done: str | None = None,
-        blockers: str | None = None,
-        priority: Priority | None = None,
-        notes: str | None = None,
-        description: str | None = None,
-        personal_development: str | None = None,
-    ) -> str:
-        """Change fields of an existing row. Omitted fields stay as they are; "" clears a field.
-
-        Args:
-            row: Row number from the latest tool result.
-            key: Key of that row from the latest tool result.
-            date: New date, YYYY-MM-DD.
-            work_allotted: New text.
-            work_done: New text.
-            blockers: New text.
-            priority: New priority.
-            notes: New text.
-            description: New text.
-            personal_development: New text.
-        """
-        fields = dict(
-            date=date, work_allotted=work_allotted, work_done=work_done, blockers=blockers,
-            priority=priority, notes=notes, description=description,
-            personal_development=personal_development,
-        )
-        changes = {k: v for k, v in fields.items() if v is not None}
-        return json.dumps(tracker.update_entry(row, key, changes), ensure_ascii=False)
-
-    @beta_tool
-    def delete_entry(row: int, key: str) -> str:
-        """Delete a row. Rows below it move up, so list entries again before another change.
-
-        Args:
-            row: Row number from the latest tool result.
-            key: Key of that row from the latest tool result.
-        """
-        tracker.delete_entry(row, key)
-        return "Deleted."
-
-    return [list_entries, add_entries, update_entry, delete_entry]
+def ask_gemini(client: genai.Client, contents, config=None) -> types.Content:
+    """Sends one request and returns Gemini's answer, or raises AssistantError."""
+    try:
+        response = client.models.generate_content(model=MODEL, contents=contents, config=config)
+    except errors.APIError as e:
+        if e.code in (401, 403) or "api key" in (e.message or "").lower():
+            raise AssistantError(f"Gemini rejected the API key: {e.message}") from None
+        if e.code == 429:
+            raise AssistantError(
+                "Gemini's usage limit was reached. Wait a minute and try again. If it keeps "
+                "happening, the daily free limit may be used up."
+            ) from None
+        if e.code >= 500:
+            raise AssistantError("Gemini is busy right now. Please try again.") from None
+        raise AssistantError(f"Gemini error {e.code}: {e.message}") from e
+    except Exception as e:
+        log.exception("Gemini request failed")
+        raise AssistantError("Could not reach Gemini. Please try again.") from e
+    if not response.candidates:
+        raise AssistantError("Gemini declined this message. Try wording it differently.")
+    answer = response.candidates[0]
+    if answer.finish_reason != types.FinishReason.STOP:
+        reason = answer.finish_reason.name if answer.finish_reason else "no reason given"
+        raise AssistantError(f"Gemini stopped early ({reason}). Please try again.")
+    if not answer.content or not answer.content.parts:
+        raise AssistantError("Gemini sent an empty answer. Check the table, then try again.")
+    return answer.content
 
 
 class Conversation:
-    def __init__(self, client: anthropic.Anthropic | None, tracker: Tracker, messages: list[dict]):
+    def __init__(self, client: genai.Client | None, tracker: Tracker, messages: list[dict]):
         self.client = client
-        self.tools = make_tools(tracker)
+        self.tracker = tracker
         self.messages = messages
 
     def send(self, text: str, today: date) -> str:
         start = len(self.messages)
-        # The date goes in the message, not the system prompt, so earlier turns never change.
-        self.messages.append({"role": "user", "content": f"[Today is {today:%A %Y-%m-%d}]\n{text}"})
+        self._add(types.UserContent(f"[Today is {today:%A %Y-%m-%d}]\n{text}"))
         try:
             return self._run()
         except Exception:
-            if self.messages[-1]["role"] == "assistant":
+            if self.messages[-1]["role"] == "model":
                 self.messages.pop()  # its tool calls have no results, which the API refuses
             # If no tool ran, forget the message so that sending it again can't record it twice.
-            # If one ran, keep the history: Claude must know what is already saved.
+            # If one ran, keep the history: Gemini must know what is already saved.
             if len(self.messages) == start + 1:
                 del self.messages[start:]
             raise
 
-    def _run(self) -> str:
-        for _ in range(MAX_STEPS):
-            response = self._ask()
-            if response.stop_reason == "refusal":
-                raise AssistantError("Claude declined this message. Try wording it differently.")
-            if response.stop_reason not in ("end_turn", "tool_use"):
-                raise AssistantError(f"Claude stopped early ({response.stop_reason}). Try again.")
-            content = [b.to_dict() for b in response.content]
-            self.messages.append({"role": "assistant", "content": content})
-            if response.stop_reason == "end_turn":
-                return "\n".join(b.text for b in response.content if b.type == "text") or "Done."
-            results = [self._call(b) for b in response.content if b.type == "tool_use"]
-            self.messages.append({"role": "user", "content": results})
-        raise AssistantError("This took too many steps. Check the table, then ask for what's left.")
+    def _add(self, content: types.Content):
+        # Keeps every field, including the thought signatures that Gemini needs back unchanged.
+        self.messages.append(content.model_dump(mode="json", exclude_none=True))
 
-    def _ask(self):
+    def _run(self) -> str:
         if self.client is None:
             raise AssistantError(
-                "Claude isn't connected yet. Set ANTHROPIC_API_KEY and start the app again."
+                "Gemini isn't connected yet. Set GEMINI_API_KEY and start the app again."
             )
-        try:
-            return self.client.beta.messages.create(
-                model=MODEL,
-                max_tokens=16000,
-                system=SYSTEM,
-                tools=self.tools,
-                messages=self.messages,
-                output_config={"effort": "medium"},
-                cache_control={"type": "ephemeral"},
-                # If a safety check wrongly declines a request, another Claude model answers it.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            )
-        except anthropic.AuthenticationError:
-            raise AssistantError("Claude rejected the API key. Check ANTHROPIC_API_KEY.") from None
-        except anthropic.RateLimitError:
-            raise AssistantError("Claude's rate limit was reached. Try again in a minute.") from None
-        except anthropic.APIStatusError as e:
-            raise AssistantError(f"Claude API error {e.status_code}: {e.message}") from e
-        except anthropic.APIConnectionError:
-            raise AssistantError("Could not reach Claude. Please try again.") from None
+        for _ in range(MAX_STEPS):
+            contents = [types.Content.model_validate(m) for m in self.messages]
+            answer = ask_gemini(self.client, contents, CONFIG)
+            self._add(answer)
+            calls = [p.function_call for p in answer.parts if p.function_call]
+            if not calls:
+                return "".join(p.text for p in answer.parts if p.text and not p.thought) or "Done."
+            self._add(types.Content(role="user", parts=[self._call(c) for c in calls]))
+        raise AssistantError("This took too many steps. Check the table, then ask for what's left.")
 
-    def _call(self, block) -> dict:
-        result = {"type": "tool_result", "tool_use_id": block.id}
-        tool = next((t for t in self.tools if t.name == block.name), None)
+    def _call(self, call: types.FunctionCall) -> types.Part:
         try:
-            if tool is None:
-                raise TrackerError(f"There is no tool named {block.name}.")
-            return {**result, "content": tool.call(block.input)}
-        except (TrackerError, ValueError) as e:  # ValueError: input doesn't match the schema
-            return {**result, "content": str(e), "is_error": True}
+            if call.name not in TOOLS:
+                raise TrackerError(f"There is no tool named {call.name}.")
+            args = TOOLS[call.name].model_validate(call.args or {})
+            response = {"result": self._use_tool(args)}
+        except ValidationError as e:
+            problems = e.errors(include_url=False, include_context=False, include_input=False)
+            response = {"error": f"Invalid arguments: {json.dumps(problems)}"}
+        except TrackerError as e:
+            response = {"error": str(e)}
         except SignInError:
             raise
         except Exception:
-            log.exception("Tool %s failed", block.name)
-            return {**result, "is_error": True,
-                    "content": "Unexpected failure. List the entries to see what was saved."}
+            log.exception("Tool %s failed", call.name)
+            response = {"error": "Unexpected failure. List the entries to see what was saved."}
+        return types.Part(function_response=types.FunctionResponse(
+            id=call.id, name=call.name, response=response
+        ))
+
+    def _use_tool(self, args: Args):
+        match args:
+            case ListEntries():
+                return self.tracker.list_entries(args.start_date, args.end_date, args.search)
+            case AddEntries():
+                return self.tracker.add_entries([e.model_dump() for e in args.entries])
+            case UpdateEntry():
+                changes = args.model_dump(exclude={"row", "key"}, exclude_none=True)
+                return self.tracker.update_entry(args.row, args.key, changes)
+            case DeleteEntry():
+                self.tracker.delete_entry(args.row, args.key)
+                return "Deleted."
