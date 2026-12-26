@@ -12,7 +12,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 from storage import SignInError
 from tracker import Tracker, TrackerError
 
-MODEL = "gemini-3.8-flash"
+MODEL = "gemini-3.5-flash-lite"
 log = logging.getLogger("uvicorn.error")
 MAX_STEPS = 12  # Gemini calls allowed for one chat message
 
@@ -128,7 +128,7 @@ class AssistantError(Exception):
 
 def make_client(key: str) -> genai.Client:
     options = types.HttpOptions(
-        timeout=120_000, retry_options=types.HttpRetryOptions(attempts=3)  # milliseconds
+        timeout=45_000, retry_options=types.HttpRetryOptions(attempts=2)  # milliseconds
     )
     return genai.Client(api_key=key, http_options=options)
 
